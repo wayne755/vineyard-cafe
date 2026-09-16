@@ -158,6 +158,14 @@
     color: var(--white);
   }
 
+  /* 온도를 고를 수 없는 음료(아이스 전용 등)는 선택지가 아니라 안내 표시로 보여줍니다. */
+  .temp-fixed {
+    padding: 8px 14px;
+    font-size: 14px;
+    font-weight: 600;
+    color: var(--brown-soft);
+  }
+
   .stepper {
     display: flex;
     align-items: center;
@@ -462,28 +470,28 @@
   <!-- 주문 폼 -->
   <form id="order-form">
     <section>
-      <label class="section-label" for="customer-name">이름</label>
+      <label class="section-label" for="customer-name">이름 (NAME)</label>
       <input type="text" id="customer-name" placeholder="주문하시는 분 성함" autocomplete="name" />
       <div class="error-text" id="name-error">이름을 입력해 주세요.</div>
     </section>
 
     <section>
-      <label class="section-label">메뉴</label>
+      <label class="section-label">메뉴 (MENU)</label>
       <div class="menu-list" id="menu-list"></div>
       <div class="error-text" id="menu-error">메뉴를 1개 이상 선택해 주세요.</div>
     </section>
 
     <section>
-      <label class="section-label">픽업 희망 시간</label>
+      <label class="section-label">PICK UP TIME</label>
       <div class="pickup-options" id="pickup-options"></div>
     </section>
 
     <div class="total-row">
-      <span>합계</span>
+      <span>TOTAL</span>
       <span id="total-price">$0</span>
     </div>
 
-    <button type="submit" class="submit-btn" id="submit-btn">주문하기</button>
+    <button type="submit" class="submit-btn" id="submit-btn">주문하기 (ORDER)</button>
   </form>
 
   <!-- 주문 확인 카드 -->
@@ -507,6 +515,7 @@
 
   // 상태는 대기중 / 준비완료 둘뿐입니다. (예전 'making' 데이터는 대기중으로 표시)
   const STATUS_LABEL = { waiting: "대기중", making: "대기중", done: "준비완료" };
+  const TEMP_LABEL = { HOT: "Hot", ICE: "Ice" };
   const HISTORY_KEY = "vineyardCafeOrderHistory";
   const HISTORY_LIMIT = 10;
 
@@ -520,7 +529,7 @@
 
   // ---- 상태 ----
   const itemState = {}; // { [menuId]: { temp: 'HOT'|'ICE', qty: number } }
-  MENU.forEach((m) => (itemState[m.id] = { temp: "HOT", qty: 0 }));
+  MENU.forEach((m) => (itemState[m.id] = { temp: m.temps[0], qty: 0 }));
   // 이미 지난 시간대가 기본으로 선택돼 있으면 안 되므로, 아직 오지 않은 가장 이른 시간을 고릅니다.
   function defaultPickupIndex() {
     const now = new Date();
@@ -549,8 +558,16 @@
       </div>
       <div class="menu-item-controls">
         <div class="temp-toggle">
-          <button type="button" class="temp-btn active" data-temp="HOT">Hot</button>
-          <button type="button" class="temp-btn" data-temp="ICE">Ice</button>
+          ${
+            item.temps.length > 1
+              ? item.temps
+                  .map(
+                    (t, i) =>
+                      `<button type="button" class="temp-btn${i === 0 ? " active" : ""}" data-temp="${t}">${TEMP_LABEL[t]}</button>`
+                  )
+                  .join("")
+              : `<span class="temp-fixed">${TEMP_LABEL[item.temps[0]]}</span>`
+          }
         </div>
         <div class="stepper">
           <button type="button" class="minus" aria-label="수량 감소">−</button>
@@ -561,21 +578,20 @@
     `;
     menuListEl.appendChild(row);
 
-    const [hotBtn, iceBtn] = row.querySelectorAll(".temp-btn");
+    const tempBtns = row.querySelectorAll(".temp-btn");
     const minusBtn = row.querySelector(".minus");
     const plusBtn = row.querySelector(".plus");
     const qtyEl = row.querySelector(".qty");
 
-    hotBtn.addEventListener("click", () => setTemp(item.id, "HOT"));
-    iceBtn.addEventListener("click", () => setTemp(item.id, "ICE"));
+    tempBtns.forEach((btn) => {
+      btn.addEventListener("click", () => {
+        itemState[item.id].temp = btn.dataset.temp;
+        tempBtns.forEach((b) => b.classList.toggle("active", b === btn));
+      });
+    });
+
     minusBtn.addEventListener("click", () => changeQty(item.id, -1));
     plusBtn.addEventListener("click", () => changeQty(item.id, 1));
-
-    function setTemp(id, temp) {
-      itemState[id].temp = temp;
-      hotBtn.classList.toggle("active", temp === "HOT");
-      iceBtn.classList.toggle("active", temp === "ICE");
-    }
 
     function changeQty(id, delta) {
       const next = Math.max(0, itemState[id].qty + delta);
@@ -661,7 +677,7 @@
         const itemRows = h.items
           .map(
             (it) =>
-              `<div class="row"><span>${it.name} (${it.temp === "HOT" ? "Hot" : "Ice"}) x${it.qty}</span><span>$${unitPrice(it) * it.qty}</span></div>`
+              `<div class="row"><span>${it.name} (${TEMP_LABEL[it.temp] || it.temp}) x${it.qty}</span><span>$${unitPrice(it) * it.qty}</span></div>`
           )
           .join("");
 
@@ -806,7 +822,7 @@
     setStatusBadge(order.status);
 
     const itemsHtml = items
-      .map((it) => `<div class="row"><span>${it.name} (${it.temp === "HOT" ? "Hot" : "Ice"})</span><span>x${it.qty}</span></div>`)
+      .map((it) => `<div class="row"><span>${it.name} (${TEMP_LABEL[it.temp] || it.temp})</span><span>x${it.qty}</span></div>`)
       .join("");
 
     document.getElementById("confirm-summary").innerHTML = `
@@ -849,10 +865,10 @@
       db.removeChannel(realtimeChannel);
       realtimeChannel = null;
     }
-    MENU.forEach((m) => (itemState[m.id] = { temp: "HOT", qty: 0 }));
+    MENU.forEach((m) => (itemState[m.id] = { temp: m.temps[0], qty: 0 }));
     document.querySelectorAll(".menu-item").forEach((row) => {
       row.querySelector(".qty").textContent = "0";
-      row.querySelectorAll(".temp-btn").forEach((b) => b.classList.toggle("active", b.dataset.temp === "HOT"));
+      row.querySelectorAll(".temp-btn").forEach((b, i) => b.classList.toggle("active", i === 0));
     });
     nameInput.value = "";
     updateTotal();
