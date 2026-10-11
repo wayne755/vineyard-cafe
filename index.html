@@ -316,6 +316,35 @@
     cursor: pointer;
   }
 
+  .closed-card {
+    background: var(--white);
+    border-radius: var(--radius);
+    box-shadow: var(--shadow);
+    padding: 36px 24px;
+    text-align: center;
+  }
+
+  .closed-title {
+    font-size: 22px;
+    font-weight: 800;
+    color: var(--brown);
+  }
+
+  .closed-sub {
+    margin-top: 4px;
+    font-size: 12px;
+    font-weight: 700;
+    letter-spacing: 0.1em;
+    color: var(--brown-soft);
+  }
+
+  .closed-desc {
+    margin-top: 18px;
+    font-size: 14px;
+    line-height: 1.7;
+    color: var(--brown-soft);
+  }
+
   .history-card {
     margin-bottom: 28px;
   }
@@ -467,8 +496,15 @@
     <div id="history-list"></div>
   </div>
 
+  <!-- 주문 마감 안내 (바리스타가 주문을 꺼두면 표시) -->
+  <div class="closed-card" id="closed-card" hidden>
+    <div class="closed-title">주문 마감</div>
+    <div class="closed-sub">ORDERING IS CLOSED</div>
+    <div class="closed-desc">지금은 주문을 받지 않습니다.<br />We're not taking orders right now.</div>
+  </div>
+
   <!-- 주문 폼 -->
-  <form id="order-form">
+  <form id="order-form" hidden>
     <section>
       <label class="section-label" for="customer-name">이름 (NAME)</label>
       <input type="text" id="customer-name" placeholder="주문하시는 분 성함" autocomplete="name" />
@@ -741,6 +777,33 @@
     renderHistory();
   });
 
+  // ---- 주문 받기 on/off ----
+  // 바리스타 화면에서 끄면 여기서 주문 폼이 막힙니다. 상태는 DB(settings 테이블)에 있습니다.
+  function applyOrdersOpen(open) {
+    // 이미 주문을 넣고 확인 카드를 보고 있는 사람은 그대로 둡니다(자기 주문을 계속 추적해야 하므로).
+    const confirmVisible = !document.getElementById("confirm-card").hidden;
+    document.getElementById("closed-card").hidden = open || confirmVisible;
+    if (!confirmVisible) form.hidden = !open;
+  }
+
+  async function loadOrdersOpen() {
+    const { data, error } = await db.from("settings").select("orders_open").eq("id", 1).single();
+
+    // settings 테이블이 아직 없거나 읽기에 실패하면, 주문을 막지 않습니다.
+    // (스위치 고장으로 카페가 멈추는 것보다 열려 있는 편이 낫습니다)
+    applyOrdersOpen(error ? true : data.orders_open);
+  }
+
+  db.channel("settings-watch")
+    .on(
+      "postgres_changes",
+      { event: "UPDATE", schema: "public", table: "settings", filter: "id=eq.1" },
+      (payload) => applyOrdersOpen(payload.new.orders_open)
+    )
+    .subscribe();
+
+  loadOrdersOpen();
+
   function formatTime(iso) {
     return new Date(iso).toLocaleTimeString("ko-KR", { hour: "2-digit", minute: "2-digit" });
   }
@@ -801,8 +864,14 @@
     submitBtn.textContent = "주문하기";
 
     if (error) {
-      alert("주문에 실패했어요. 잠시 후 다시 시도해 주세요.");
       console.error(error);
+      // 페이지를 열어둔 사이에 주문이 마감되면 DB 정책이 insert를 막습니다(코드 42501).
+      if (error.code === "42501") {
+        alert("주문이 마감되었습니다.\nOrdering is now closed.");
+        loadOrdersOpen();
+      } else {
+        alert("주문에 실패했어요. 잠시 후 다시 시도해 주세요.");
+      }
       return;
     }
 
@@ -814,6 +883,7 @@
   // ---- 확인 카드 ----
   function showConfirmation(order, items, total) {
     document.getElementById("history-card").hidden = true;
+    document.getElementById("closed-card").hidden = true;
     form.hidden = true;
     const card = document.getElementById("confirm-card");
     card.hidden = false;
@@ -873,8 +943,8 @@
     nameInput.value = "";
     updateTotal();
     document.getElementById("confirm-card").hidden = true;
-    form.hidden = false;
     renderHistory();
+    loadOrdersOpen(); // 그사이 주문이 마감됐을 수 있으므로 다시 확인
   });
 
   renderHistory();

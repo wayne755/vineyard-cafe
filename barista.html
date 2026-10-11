@@ -47,6 +47,35 @@
     font-weight: 800;
   }
 
+  .orders-toggle {
+    font-size: 14px;
+    font-weight: 700;
+    padding: 10px 18px;
+    min-height: 44px;
+    border-radius: 999px;
+    border: none;
+    background: var(--sage-dark);
+    color: var(--white);
+    cursor: pointer;
+  }
+
+  .orders-toggle.closed {
+    background: var(--error);
+    color: var(--white);
+  }
+
+  .orders-toggle:disabled { opacity: 0.5; cursor: wait; }
+
+  #closed-warning {
+    background: #f6d9d0;
+    color: var(--error);
+    font-size: 13px;
+    font-weight: 700;
+    padding: 10px 14px;
+    border-radius: 12px;
+    margin-bottom: 16px;
+  }
+
   /* 평소에는 숨겨두고, 연결이 끊겼을 때만 경고를 띄웁니다. */
   #conn-warning {
     background: #f6d9d0;
@@ -332,11 +361,13 @@
       <span class="waiting-pill" id="waiting-pill">대기 0</span>
     </div>
     <div id="header-controls">
+      <button type="button" class="orders-toggle" id="orders-toggle">주문 받는 중</button>
       <a class="sales-link" href="sales.html">정산</a>
       <button type="button" class="sound-btn" id="sound-toggle">🔔</button>
     </div>
   </header>
 
+  <div id="closed-warning" hidden>주문 마감 상태 · 손님이 새 주문을 넣을 수 없습니다</div>
   <div id="conn-warning" hidden>연결이 끊겼습니다 · 5초마다 새로고침 중</div>
 
   <div class="batch-card">
@@ -462,6 +493,15 @@
         { event: "*", schema: "public", table: "orders" },
         handleRealtimeChange
       )
+      // 태블릿이 두 대 이상일 때 스위치 상태가 서로 어긋나지 않도록
+      .on(
+        "postgres_changes",
+        { event: "UPDATE", schema: "public", table: "settings", filter: "id=eq.1" },
+        (payload) => {
+          ordersOpen = payload.new.orders_open;
+          renderOrdersToggle();
+        }
+      )
       .subscribe((status) => {
         if (status === "SUBSCRIBED") {
           setConnected(true);
@@ -577,10 +617,55 @@
 
   renderSoundBtn();
 
+  // ---- 주문 받기 on/off ----
+  // 상태는 DB(settings 테이블)에 있습니다. 손님 화면이 같은 값을 읽어가기 때문입니다.
+  const ordersToggle = document.getElementById("orders-toggle");
+  let ordersOpen = true;
+
+  function renderOrdersToggle() {
+    ordersToggle.textContent = ordersOpen ? "주문 받는 중" : "주문 마감됨";
+    ordersToggle.classList.toggle("closed", !ordersOpen);
+    document.getElementById("closed-warning").hidden = ordersOpen;
+  }
+
+  async function loadOrdersOpen() {
+    const { data, error } = await db.from("settings").select("orders_open").eq("id", 1).single();
+    if (error) {
+      console.error(error);
+      return; // settings 테이블이 아직 없으면 기본값(열림) 유지
+    }
+    ordersOpen = data.orders_open;
+    renderOrdersToggle();
+  }
+
+  ordersToggle.addEventListener("click", async () => {
+    const next = !ordersOpen;
+    if (!next && !confirm("주문을 마감할까요?\n손님이 새 주문을 넣을 수 없게 됩니다.")) return;
+
+    ordersToggle.disabled = true;
+    const { error } = await db
+      .from("settings")
+      .update({ orders_open: next, updated_at: new Date().toISOString() })
+      .eq("id", 1);
+    ordersToggle.disabled = false;
+
+    if (error) {
+      console.error(error);
+      alert("변경에 실패했어요. 다시 시도해 주세요.");
+      return;
+    }
+
+    ordersOpen = next;
+    renderOrdersToggle();
+  });
+
   // ---- 연결 끊김 폴백: 5초 폴링 ----
   function startPolling() {
     if (pollTimer) return;
-    pollTimer = setInterval(fetchOrders, POLL_INTERVAL_MS);
+    pollTimer = setInterval(() => {
+      fetchOrders();
+      loadOrdersOpen();
+    }, POLL_INTERVAL_MS);
   }
 
   function stopPolling() {
@@ -804,6 +889,7 @@
 
   // ---- 시작 ----
   keepScreenAwake();
+  loadOrdersOpen();
   fetchOrders();
   subscribeRealtime();
   setInterval(render, TICK_INTERVAL_MS); // 경과 시간 라벨만 주기적으로 갱신
