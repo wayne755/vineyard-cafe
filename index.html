@@ -128,6 +128,25 @@
     color: var(--brown-soft);
   }
 
+  .sold-out-badge {
+    display: none;
+    margin-left: 8px;
+    padding: 2px 8px;
+    border-radius: 999px;
+    font-size: 11px;
+    font-weight: 700;
+    vertical-align: middle;
+    background: var(--error);
+    color: var(--white);
+  }
+
+  .menu-item.sold-out .sold-out-badge { display: inline-block; }
+  /* 배지는 이름 안에 있어서 이름에 opacity를 주면 배지까지 흐려지므로, 이름은 색만 바꿉니다. */
+  .menu-item.sold-out .menu-item-name { color: #b5a89c; }
+  .menu-item.sold-out .menu-item-price,
+  .menu-item.sold-out .menu-item-controls { opacity: 0.4; }
+  .stepper button:disabled { cursor: not-allowed; }
+
   .menu-item-controls {
     display: flex;
     justify-content: space-between;
@@ -566,6 +585,7 @@
   // ---- 상태 ----
   const itemState = {}; // { [menuId]: { temp: 'HOT'|'ICE', qty: number } }
   MENU.forEach((m) => (itemState[m.id] = { temp: m.temps[0], qty: 0 }));
+  let soldOut = new Set(); // 바리스타가 품절로 표시한 메뉴 id
   // 이미 지난 시간대가 기본으로 선택돼 있으면 안 되므로, 아직 오지 않은 가장 이른 시간을 고릅니다.
   function defaultPickupIndex() {
     const now = new Date();
@@ -589,7 +609,7 @@
     row.dataset.id = item.id;
     row.innerHTML = `
       <div class="menu-item-top">
-        <span class="menu-item-name">${item.name}</span>
+        <span class="menu-item-name">${item.name}<span class="sold-out-badge">품절 SOLD OUT</span></span>
         <span class="menu-item-price">$${item.price}</span>
       </div>
       <div class="menu-item-controls">
@@ -630,6 +650,7 @@
     plusBtn.addEventListener("click", () => changeQty(item.id, 1));
 
     function changeQty(id, delta) {
+      if (soldOut.has(id) && delta > 0) return;
       const next = Math.max(0, itemState[id].qty + delta);
       itemState[id].qty = next;
       qtyEl.textContent = next;
@@ -786,19 +807,44 @@
     if (!confirmVisible) form.hidden = !open;
   }
 
+  // ---- 메뉴별 품절 ----
+  // 품절 메뉴는 숨기지 않고 회색으로 남겨서, 손님이 "없어진 게 아니라 다 팔렸구나"를 알 수 있게 합니다.
+  function applySoldOut(ids) {
+    soldOut = new Set(ids || []);
+    document.querySelectorAll(".menu-item").forEach((row) => {
+      const id = row.dataset.id;
+      const isSoldOut = soldOut.has(id);
+      row.classList.toggle("sold-out", isSoldOut);
+      row.querySelector(".plus").disabled = isSoldOut;
+
+      // 이미 담아둔 메뉴가 품절되면 빼줍니다.
+      if (isSoldOut && itemState[id].qty > 0) {
+        itemState[id].qty = 0;
+        row.querySelector(".qty").textContent = "0";
+      }
+    });
+    updateTotal();
+  }
+
+  function applySettings(row) {
+    applyOrdersOpen(row.orders_open);
+    applySoldOut(row.sold_out);
+  }
+
   async function loadOrdersOpen() {
-    const { data, error } = await db.from("settings").select("orders_open").eq("id", 1).single();
+    // select("*"): 품절 컬럼을 추가하는 SQL을 아직 안 돌렸어도 나머지 설정은 읽히도록
+    const { data, error } = await db.from("settings").select("*").eq("id", 1).single();
 
     // settings 테이블이 아직 없거나 읽기에 실패하면, 주문을 막지 않습니다.
     // (스위치 고장으로 카페가 멈추는 것보다 열려 있는 편이 낫습니다)
-    applyOrdersOpen(error ? true : data.orders_open);
+    applySettings(error ? { orders_open: true, sold_out: [] } : data);
   }
 
   db.channel("settings-watch")
     .on(
       "postgres_changes",
       { event: "UPDATE", schema: "public", table: "settings", filter: "id=eq.1" },
-      (payload) => applyOrdersOpen(payload.new.orders_open)
+      (payload) => applySettings(payload.new)
     )
     .subscribe();
 
@@ -831,6 +877,7 @@
     // 주문 당시 가격을 함께 저장합니다. 나중에 메뉴 가격을 바꿔도
     // 지난 매출이 새 가격으로 다시 계산되지 않게 하기 위함입니다.
     const items = MENU.filter((m) => itemState[m.id].qty > 0).map((m) => ({
+      id: m.id, // DB가 품절 메뉴를 걸러낼 때 이 값을 봅니다
       name: m.name,
       temp: itemState[m.id].temp,
       qty: itemState[m.id].qty,
@@ -861,14 +908,19 @@
       .single();
 
     submitBtn.disabled = false;
-    submitBtn.textContent = "주문하기";
+    submitBtn.textContent = "주문하기 (ORDER)";
 
     if (error) {
       console.error(error);
-      // 페이지를 열어둔 사이에 주문이 마감되면 DB 정책이 insert를 막습니다(코드 42501).
+      // 페이지를 열어둔 사이에 주문이 마감되거나 메뉴가 품절되면 DB 정책이 insert를 막습니다(코드 42501).
       if (error.code === "42501") {
-        alert("주문이 마감되었습니다.\nOrdering is now closed.");
-        loadOrdersOpen();
+        const { data: s } = await db.from("settings").select("*").eq("id", 1).single();
+        if (s && !s.orders_open) {
+          alert("주문이 마감되었습니다.\nOrdering is now closed.");
+        } else {
+          alert("방금 품절된 메뉴가 있어서 빼드렸어요. 다시 확인 후 주문해 주세요.\nAn item just sold out and was removed. Please check and order again.");
+        }
+        if (s) applySettings(s);
       } else {
         alert("주문에 실패했어요. 잠시 후 다시 시도해 주세요.");
       }

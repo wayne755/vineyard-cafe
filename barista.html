@@ -66,6 +66,92 @@
 
   .orders-toggle:disabled { opacity: 0.5; cursor: wait; }
 
+  .soldout-open-btn {
+    font-size: 14px;
+    font-weight: 700;
+    padding: 10px 16px;
+    min-height: 44px;
+    border-radius: 999px;
+    border: 1px solid var(--cream-soft);
+    background: var(--white);
+    color: var(--brown);
+    cursor: pointer;
+  }
+
+  .soldout-panel {
+    background: var(--white);
+    border-radius: var(--radius);
+    box-shadow: var(--shadow);
+    padding: 16px;
+    margin-bottom: 16px;
+  }
+
+  .soldout-panel-head {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    font-size: 13px;
+    font-weight: 700;
+    color: var(--brown-soft);
+    margin-bottom: 12px;
+  }
+
+  .soldout-close-btn {
+    border: none;
+    background: none;
+    font-size: 14px;
+    font-weight: 700;
+    color: var(--sage-dark);
+    padding: 8px;
+    cursor: pointer;
+  }
+
+  .soldout-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(170px, 1fr));
+    gap: 10px;
+  }
+
+  .soldout-item {
+    min-height: 56px;
+    padding: 10px 12px;
+    border-radius: 12px;
+    border: 1px solid var(--cream-soft);
+    background: var(--cream);
+    color: var(--brown);
+    font-size: 14px;
+    font-weight: 700;
+    text-align: left;
+    cursor: pointer;
+  }
+
+  .soldout-item .state {
+    display: block;
+    margin-top: 2px;
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--sage-dark);
+  }
+
+  .soldout-item.is-sold-out {
+    background: var(--error);
+    border-color: var(--error);
+    color: var(--white);
+  }
+
+  .soldout-item.is-sold-out .state { color: var(--white); }
+  .soldout-item:disabled { opacity: 0.5; cursor: wait; }
+
+  #soldout-warning {
+    background: #f6d9d0;
+    color: var(--error);
+    font-size: 13px;
+    font-weight: 700;
+    padding: 10px 14px;
+    border-radius: 12px;
+    margin-bottom: 16px;
+  }
+
   #closed-warning {
     background: #f6d9d0;
     color: var(--error);
@@ -362,12 +448,23 @@
     </div>
     <div id="header-controls">
       <button type="button" class="orders-toggle" id="orders-toggle">주문 받는 중</button>
+      <button type="button" class="soldout-open-btn" id="soldout-open-btn">품절 관리</button>
       <a class="sales-link" href="sales.html">정산</a>
       <button type="button" class="sound-btn" id="sound-toggle">🔔</button>
     </div>
   </header>
 
+  <!-- 메뉴를 하나씩 눌러 품절/판매를 전환합니다 -->
+  <div class="soldout-panel" id="soldout-panel" hidden>
+    <div class="soldout-panel-head">
+      <span>품절 관리 · 누르면 품절/판매가 바뀝니다</span>
+      <button type="button" class="soldout-close-btn" id="soldout-close-btn">닫기</button>
+    </div>
+    <div class="soldout-grid" id="soldout-grid"></div>
+  </div>
+
   <div id="closed-warning" hidden>주문 마감 상태 · 손님이 새 주문을 넣을 수 없습니다</div>
+  <div id="soldout-warning" hidden></div>
   <div id="conn-warning" hidden>연결이 끊겼습니다 · 5초마다 새로고침 중</div>
 
   <div class="batch-card">
@@ -497,10 +594,7 @@
       .on(
         "postgres_changes",
         { event: "UPDATE", schema: "public", table: "settings", filter: "id=eq.1" },
-        (payload) => {
-          ordersOpen = payload.new.orders_open;
-          renderOrdersToggle();
-        }
+        (payload) => applySettings(payload.new)
       )
       .subscribe((status) => {
         if (status === "SUBSCRIBED") {
@@ -628,15 +722,82 @@
     document.getElementById("closed-warning").hidden = ordersOpen;
   }
 
+  function applySettings(row) {
+    ordersOpen = row.orders_open;
+    soldOut = new Set(row.sold_out || []);
+    renderOrdersToggle();
+    renderSoldOut();
+  }
+
   async function loadOrdersOpen() {
-    const { data, error } = await db.from("settings").select("orders_open").eq("id", 1).single();
+    // select("*"): 품절 컬럼 SQL을 아직 안 돌렸어도 주문 on/off는 읽히도록
+    const { data, error } = await db.from("settings").select("*").eq("id", 1).single();
     if (error) {
       console.error(error);
       return; // settings 테이블이 아직 없으면 기본값(열림) 유지
     }
-    ordersOpen = data.orders_open;
-    renderOrdersToggle();
+    applySettings(data);
   }
+
+  // ---- 메뉴별 품절 ----
+  // 품절 목록도 settings 테이블에 있어서, 여기서 바꾸면 손님 화면에서 그 메뉴만 막힙니다.
+  let soldOut = new Set();
+  const soldOutPanel = document.getElementById("soldout-panel");
+
+  function renderSoldOut() {
+    const grid = document.getElementById("soldout-grid");
+    grid.innerHTML = window.MENU.map((m) => {
+      const isSoldOut = soldOut.has(m.id);
+      return `
+        <button type="button" class="soldout-item${isSoldOut ? " is-sold-out" : ""}" data-id="${m.id}">
+          ${m.name}
+          <span class="state">${isSoldOut ? "품절" : "판매 중"}</span>
+        </button>
+      `;
+    }).join("");
+
+    grid.querySelectorAll(".soldout-item").forEach((btn) => {
+      btn.addEventListener("click", () => toggleSoldOut(btn.dataset.id, btn));
+    });
+
+    // 품절은 다음 주일까지 그대로 남으므로, 패널을 닫아도 잊지 않게 항상 띄워둡니다.
+    const names = window.MENU.filter((m) => soldOut.has(m.id)).map((m) => m.name);
+    const warning = document.getElementById("soldout-warning");
+    warning.hidden = names.length === 0;
+    warning.textContent = `품절 중: ${names.join(", ")}`;
+  }
+
+  async function toggleSoldOut(id, btn) {
+    const next = new Set(soldOut);
+    if (next.has(id)) next.delete(id);
+    else next.add(id);
+
+    btn.disabled = true;
+    const { error } = await db
+      .from("settings")
+      .update({ sold_out: [...next], updated_at: new Date().toISOString() })
+      .eq("id", 1);
+    btn.disabled = false;
+
+    if (error) {
+      console.error(error);
+      alert("변경에 실패했어요. 품절 기능 SQL(0003_sold_out.sql)을 실행했는지 확인해 주세요.");
+      return;
+    }
+
+    soldOut = next;
+    renderSoldOut();
+  }
+
+  document.getElementById("soldout-open-btn").addEventListener("click", () => {
+    soldOutPanel.hidden = !soldOutPanel.hidden;
+  });
+
+  document.getElementById("soldout-close-btn").addEventListener("click", () => {
+    soldOutPanel.hidden = true;
+  });
+
+  renderSoldOut();
 
   ordersToggle.addEventListener("click", async () => {
     const next = !ordersOpen;
